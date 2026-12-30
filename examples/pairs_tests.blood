@@ -1,0 +1,15 @@
+namespace examples
+
+test "a nonempty sequence divides into full batches and a remainder" {
+    let items = proptest.integers(-100, 100)?.sequence(0, 16)?
+    let sizes = proptest.integers(1, 8)?
+    let inputs = items.pair(sizes)?
+    let report = inputs.check(seed: 19, cases: 80) { input =>
+        let n = input.0.len()
+        let size = input.1.to_u64()
+        if n == 0 { .Reject }
+        else if (n / size) * size + n % size == n { .Pass }
+        else { .Fail("lost items") }
+    }?
+    report.assert_passed()
+}

@@ -1,0 +1,11 @@
+namespace examples
+
+test "find the first value that overflows one byte" {
+    let numbers = proptest.integers(0, 1000)?
+    let report = numbers.check(seed: 42, cases: 64) { n =>
+        if n >= 256 { .Fail("overflow") } else { .Pass }
+    }?
+    let assert .Some(failure) = report.failure
+    assert failure.minimal == 256
+    assert numbers.replay(report.seed, failure.index) == failure.original
+}

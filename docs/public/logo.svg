@@ -1,0 +1,10 @@
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+  <title>Blood Proptest</title>
+  <rect fill="#5841de" height="32" rx="8" width="32" />
+  <path
+    d="M9 8v16M16 14v10M23 19v5"
+    stroke="white"
+    stroke-linecap="round"
+    stroke-width="4"
+  />
+</svg>

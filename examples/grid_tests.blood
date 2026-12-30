@@ -1,0 +1,13 @@
+namespace examples
+
+test "replay the first read that crosses a cut" {
+    let grid = proptest.Product.new(0, 19, 1, 38)?
+    assert grid.count() == 760
+    let report = grid.exhaustive(grid.count()) { p =>
+        if p.first == 7 && p.second > 7 { .Fail("crossed cut") } else { .Pass }
+    }?
+    let assert .Some(failure) = report.failure
+    assert failure.index == 273
+    assert grid.at(failure.index)? == failure.original
+    assert grid.index(failure.original)? == failure.index
+}

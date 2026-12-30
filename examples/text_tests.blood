@@ -1,0 +1,10 @@
+namespace examples
+
+test "find a single multibyte character" {
+    let words = proptest.text("abc北", 0, 16)?
+    let report = words.check(seed: 3) { word =>
+        if word.len() == word.char_count() { .Pass } else { .Fail("multibyte") }
+    }?
+    let assert .Some(failure) = report.failure
+    assert failure.minimal == "北"
+}

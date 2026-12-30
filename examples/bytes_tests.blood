@@ -1,0 +1,13 @@
+namespace examples
+
+test "hex preserves every byte" {
+    let packets = proptest.bytes(0, 48)?
+    let report = packets.check(seed: 17, cases: 128) { data =>
+        match try std.text.from_hex(std.text.to_hex(data)) {
+            .Ok(decoded) if decoded == data => .Pass
+            .Ok(_) => .Fail("different bytes")
+            .Err(_) => .Fail("invalid hex")
+        }
+    }?
+    report.assert_passed()
+}

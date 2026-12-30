@@ -1,0 +1,8 @@
+Package {
+    name: "examples"
+    toolchain: "0.0.27"
+    caps: []
+    test_deps: [
+        Dep { name: "proptest", source: .Git { url: "https://github.com/mstuart/blood-proptest.git", rev: "36e1f1ea202a11801ee62a6f4e0fd931a0b0c1c9" }, caps: [] }
+    ]
+}
