@@ -1,0 +1,73 @@
+namespace proptest
+
+// Ordering the signed range as unsigned integers keeps distances representable,
+// including the distance between the two extreme i64 values.
+priv fn rank(x: i64) -> u64 { x.cast_unsigned() ^ 0x8000000000000000u64 }
+priv fn signed(x: u64) -> i64 { (x ^ 0x8000000000000000u64).cast_signed() }
+
+priv fn draw_between(mut rng: std.rand.Rng, low: u64, high: u64) -> u64 {
+    let span = high - low
+    if span == 0xffffffffffffffffu64 { return rng.next() }
+    low + rng.below(span + 1)
+}
+
+// If the target does not reproduce the label, bisect toward the known failure.
+priv fn reduce_number(value: u64, target: u64, mut budget: Budget, visit: u64 -> bool) -> u64 {
+    if value == target || !budget.available() { return value }
+    if budget.accepts(target, visit) { return target }
+    let good = target
+    let bad = value
+    while budget.available() {
+        let gap = if bad > good { bad - good } else { good - bad }
+        if gap < 2 { break }
+        let middle = if bad > good { good + gap / 2 } else { good - gap / 2 }
+        if budget.accepts(middle, visit) { bad = middle } else { good = middle }
+    }
+    bad
+}
+
+@derive(Copy)
+pub struct Integers {
+    priv low: u64
+    priv high: u64
+}
+
+pub fn integers(low: i64, high: i64) -> Strategy<Integers, i64> fails { Error } {
+    if low > high { fail .EmptyRange }
+    strategy<Integers, i64>(Integers { low: rank(low), high: rank(high) })
+}
+
+impl Source<i64> for Integers {
+    fn draw(s: Integers, mut rng: std.rand.Rng) -> i64 {
+        signed(draw_between(mut rng, s.low, s.high))
+    }
+
+    fn shrink(s: Integers, x: i64, mut budget: Budget, visit: i64 -> bool) -> i64 {
+        let target = rank(0)
+        if target < s.low { target = s.low }
+        if target > s.high { target = s.high }
+        let result = reduce_number(rank(x), target, mut budget) { n => visit(signed(n)) }
+        signed(result)
+    }
+}
+
+@derive(Copy)
+pub struct Unsigned {
+    priv low: u64
+    priv high: u64
+}
+
+pub fn unsigned(low: u64, high: u64) -> Strategy<Unsigned, u64> fails { Error } {
+    if low > high { fail .EmptyRange }
+    strategy<Unsigned, u64>(Unsigned { low, high })
+}
+
+impl Source<u64> for Unsigned {
+    fn draw(s: Unsigned, mut rng: std.rand.Rng) -> u64 {
+        draw_between(mut rng, s.low, s.high)
+    }
+
+    fn shrink(s: Unsigned, x: u64, mut budget: Budget, visit: u64 -> bool) -> u64 {
+        reduce_number(x, s.low, mut budget, visit)
+    }
+}

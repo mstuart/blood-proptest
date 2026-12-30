@@ -1,0 +1,161 @@
+namespace proptest
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    EmptyRange
+    EmptyAlphabet
+    EmptyChoices
+    TooLong
+    TooManyPairs
+    OutOfBounds
+    ZeroCases
+    TooManyCases
+}
+
+/// Use a stable label for each distinct failure, even as the input changes.
+@derive(Eq, Show)
+pub enum Verdict {
+    Pass
+    Reject
+    Fail(str)
+}
+
+/// The mode determines whether an index identifies a draw or a grid position.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Sampled
+    Exhaustive
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Passed
+    Failed
+    TooManyRejects
+    Incomplete
+}
+
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub seed: u64 = 0
+    pub cases: u64 = 100
+    pub max_rejects: u64 = 256
+    pub max_shrinks: u64 = 256
+}
+
+@derive(Eq, Show)
+pub struct Failure<T> {
+    pub index: u64
+    pub reason: str
+    pub original: T
+    pub minimal: T
+}
+
+@derive(Eq, Show)
+pub struct Report<T> {
+    pub mode: Mode
+    pub status: Status
+    pub seed: u64
+    pub passed: u64 = 0
+    pub rejected: u64 = 0
+    pub attempts: u64 = 0
+    pub shrinks: u64 = 0
+    pub shrink_limit_hit: bool = false
+    pub failure: Option<Failure<T>> = .None
+}
+
+/// Fail a Blood test on a counterexample or an unfinished run.
+pub fn Report.assert_passed<T: std.Show>(r: Report<T>) needs { std.r#test.Asserts } {
+    if r.status != .Passed {
+        std.r#test.fail_msg("proptest: $r")
+    }
+}
+
+@derive(Copy)
+pub struct Budget {
+    priv limit: u64
+    priv attempts: u64 = 0
+    priv shrinks: u64 = 0
+}
+
+pub fn Budget.available(b: Budget) -> bool { b.attempts < b.limit }
+
+/// Count a candidate once at the point of generation, even in nested strategies.
+pub fn Budget.accepts<T>(mut b: Budget, candidate: T, visit: T -> bool) -> bool {
+    if !b.available() { return false }
+    b.attempts += 1
+    if !visit(candidate) { return false }
+    b.shrinks += 1
+    true
+}
+
+/// A source produces a value and proposes smaller values in the same domain.
+/// Return the last accepted value, or an unchanged copy if none was accepted.
+pub trait Source<T> {
+    fn draw(s: Self, mut rng: std.rand.Rng) -> T from {};
+    fn shrink(s: Self, x: T, mut budget: Budget, visit: T -> bool) -> T from {};
+}
+
+pub struct Strategy<S, T> {
+    priv source: S
+    priv cost: u64 = 1
+}
+
+pub fn strategy<S: Source<T>, T>(move source: S) -> Strategy<S, T> {
+    Strategy<S, T> { source: move source }
+}
+
+/// Random access. Rejected samples occupy an index, shrink attempts do not.
+pub fn Strategy.replay<S: Source<T>, T>(s: Strategy<S, T>, seed: u64, index: u64) -> T {
+    let rng = std.rand.seeded(std.rand.splitmix_word(seed, index))
+    s.source.draw(mut rng)
+}
+
+/// Sample until the requested number of passes, the first failure, or the
+/// rejection limit. Shrink attempts never consume a sampled case index.
+pub fn Strategy.check<S: Source<T>, T: std.Clone>(
+    s: Strategy<S, T>,
+    config: Config,
+    property: T -> Verdict
+) -> Report<T> fails { Error } {
+    if config.cases == 0 { fail .ZeroCases }
+    if config.max_rejects > 0xffffffffffffffffu64 - config.cases { fail .TooManyCases }
+    let report = Report<T> { mode: .Sampled, seed: config.seed, status: .Passed }
+    while report.passed < config.cases {
+        let index = report.passed + report.rejected
+        let original = s.replay(config.seed, index)
+        match property(original) {
+            .Pass => { report.passed += 1 }
+            .Reject => {
+                report.rejected += 1
+                if report.rejected > config.max_rejects {
+                    report.status = .TooManyRejects
+                    break
+                }
+            }
+            .Fail(reason) => {
+                let budget = Budget { limit: config.max_shrinks }
+                let minimal = original.clone()
+                while budget.available() {
+                    let before = budget.shrinks
+                    minimal = s.source.shrink(minimal, mut budget) { candidate =>
+                        match property(candidate) {
+                            .Fail(label) => label == reason
+                            _ => false
+                        }
+                    }
+                    if before == budget.shrinks { break }
+                }
+                report.status = .Failed
+                report.attempts = budget.attempts
+                report.shrinks = budget.shrinks
+                report.shrink_limit_hit = !budget.available()
+                report.failure = .Some(Failure<T> {
+                    index, reason: reason.clone(), original: move original, minimal: move minimal
+                })
+                break
+            }
+        }
+    }
+    move report
+}

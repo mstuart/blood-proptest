@@ -1,0 +1,74 @@
+namespace proptest
+
+test "replay the published failure across engines" {
+    let numbers = integers(0, 1000)?
+    let report = numbers.check(seed: 42, cases: 64) { n =>
+        if n >= 256 { .Fail("overflow") } else { .Pass }
+    }?
+    let assert .Some(failure) = report.failure
+    assert report.passed == 1
+    assert report.rejected == 0
+    assert report.attempts == 19
+    assert report.shrinks == 4
+    assert failure.index == 1
+    assert failure.original == 392
+    assert failure.minimal == 256
+    assert numbers.replay(report.seed, failure.index) == failure.original
+}
+
+test "signed extrema round trip and shrink without negating the minimum" {
+    let min = 0x8000000000000000u64.cast_signed()
+    let max = 0x7fffffffffffffffi64
+    assert rank(min) == 0
+    assert rank(max) == 0xffffffffffffffff
+    let any = integers(min, max)?
+    let all = any.check(seed: 9) { _ => .Fail("zero") }?
+    let assert .Some(f) = all.failure
+    assert f.minimal == 0
+    let only = integers(min, min)?
+    assert only.replay(0, 0) == min
+    let negative = integers(min, -1)?
+    let r = negative.check(seed: 9) { x =>
+        if x <= -255 { .Fail("negative") } else { .Pass }
+    }?
+    let assert .Some(failed) = r.failure
+    assert failed.minimal == -255
+    assert integers(max, max)?.replay(0, 0) == max
+    assert (try integers(max, min)) is .Err(.EmptyRange)
+}
+
+test "full width unsigned ranges and high seed and index need no larger integer" {
+    let max = 0xffffffffffffffffu64
+    let any = unsigned(0, max)?
+    let value = any.replay(max, max)
+    assert any.replay(max, max) == value
+    assert any.replay(max, max - 1) != value
+    let top = unsigned(max - 4, max)?
+    let r = top.check(seed: max) { n =>
+        if n >= 0xfffffffffffffffe { .Fail("near max") } else { .Pass }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.minimal == max - 1
+    assert (try unsigned(max, 0)) is .Err(.EmptyRange)
+}
+
+test "a range that excludes zero shrinks toward the closest legal endpoint" {
+    let positive = integers(12, 900)?
+    let negative = integers(-900, -12)?
+    let p = positive.check(seed: 4) { _ => .Fail("all") }?
+    let n = negative.check(seed: 4) { _ => .Fail("all") }?
+    let assert .Some(left) = p.failure
+    let assert .Some(right) = n.failure
+    assert left.minimal == 12
+    assert right.minimal == -12
+}
+
+test "bisection keeps the last failing value for a nonmonotone property" {
+    let source = integers(0, 10000)?
+    let r = source.check(seed: 5) { n =>
+        if n > 3 && n % 2 == 0 { .Fail("even") } else { .Pass }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.minimal <= f.original
+    assert f.minimal > 3 && f.minimal % 2 == 0
+}

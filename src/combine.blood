@@ -1,0 +1,121 @@
+namespace proptest
+
+// Count the largest possible input tree, including its container nodes.
+// This also bounds nested compositions such as a matrix of byte strings.
+priv const max_nodes: u64 = 65536
+
+pub struct Both<S, R> {
+    priv left: S
+    priv right: R
+}
+
+/// Combine two independent strategies. Both source strategies remain reusable.
+pub fn Strategy.pair<
+    S: Source<T> + std.Clone,
+    R: Source<U> + std.Clone,
+    T: std.Clone + std.Storable,
+    U: std.Clone + std.Storable
+>(s: Strategy<S, T>, other: Strategy<R, U>) -> Strategy<Both<S, R>, (T, U)> fails { Error } {
+    let cost = 1 + s.cost + other.cost
+    if cost > max_nodes { fail .TooLong }
+    let source = Both<S, R> { left: s.source.clone(), right: other.source.clone() }
+    Strategy<Both<S, R>, (T, U)> { source: move source, cost }
+}
+
+impl<
+    S: Source<T>,
+    R: Source<U>,
+    T: std.Clone + std.Storable,
+    U: std.Clone + std.Storable
+> Source<(T, U)> for Both<S, R> {
+    fn draw(s: Both<S, R>, mut rng: std.rand.Rng) -> (T, U) {
+        let first = s.left.draw(mut rng)
+        (move first, s.right.draw(mut rng))
+    }
+
+    fn shrink(s: Both<S, R>, x: (T, U), mut budget: Budget, visit: ((T, U)) -> bool) -> (T, U) {
+        let first = s.left.shrink(x.0, mut budget) { v => visit((v.clone(), x.1.clone())) }
+        let second = s.right.shrink(x.1, mut budget) { v => visit((first.clone(), v.clone())) }
+        (move first, move second)
+    }
+}
+
+pub struct Sequence<S> {
+    priv element: S
+    priv low: u64
+    priv high: u64
+}
+
+/// The bounds count elements and include both endpoints.
+pub fn Strategy.sequence<S: Source<T> + std.Clone, T: std.Clone + std.Storable>(
+    s: Strategy<S, T>,
+    low: u64,
+    high: u64
+) -> Strategy<Sequence<S>, Vec<T>> fails { Error } {
+    if low > high { fail .EmptyRange }
+    if high > (max_nodes - 1) / s.cost { fail .TooLong }
+    let source = Sequence<S> { element: s.source.clone(), low, high }
+    Strategy<Sequence<S>, Vec<T>> { source: move source, cost: 1 + high * s.cost }
+}
+
+priv fn delete_chunks<T: std.Clone + std.Storable>(
+    x: Vec<T>,
+    low: u64,
+    mut budget: Budget,
+    visit: Vec<T> -> bool
+) -> Vec<T> {
+    let best = x.clone()
+    let chunk = best.len() - low
+    while chunk > 0 && budget.available() {
+        let start = 0u64
+        while chunk <= best.len() - low && start <= best.len() - chunk && budget.available() {
+            let candidate = best.slice(0, start)
+            for i in (start + chunk)..best.len() { candidate.push(best[i].clone()) }
+            if budget.accepts(candidate, visit) {
+                best = move candidate
+            } else {
+                start += chunk
+            }
+        }
+        chunk /= 2
+    }
+    move best
+}
+
+priv fn shrink_at<S: Source<T>, T: std.Clone + std.Storable>(
+    element: S,
+    best: Vec<T>,
+    i: u64,
+    mut budget: Budget,
+    visit: Vec<T> -> bool
+) -> T from {} {
+    let base = best[i].clone()
+    // Borrow the current best while testing candidates. Accepting one
+    // element must leave the original and every other element intact.
+    let scratch = best.view_of()
+    let out = element.shrink(base, mut budget) { v =>
+        let candidate = scratch.to_vec()
+        candidate[i] = v.clone()
+        visit(candidate)
+    }
+    move out
+}
+
+impl<S: Source<T>, T: std.Clone + std.Storable> Source<Vec<T>> for Sequence<S> {
+    fn draw(s: Sequence<S>, mut rng: std.rand.Rng) -> Vec<T> {
+        let len = draw_between(mut rng, s.low, s.high)
+        let out: Vec<T> = []
+        for _ in 0..len { out.push(s.element.draw(mut rng)) }
+        move out
+    }
+
+    fn shrink(s: Sequence<S>, x: Vec<T>, mut budget: Budget, visit: Vec<T> -> bool) -> Vec<T> {
+        let best = delete_chunks(x, s.low, mut budget, visit)
+        for i in 0..best.len() {
+            if !budget.available() { break }
+            let replacement = shrink_at(s.element, best, i, mut budget, visit)
+            best[i] = move replacement
+        }
+        move best
+    }
+}

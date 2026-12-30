@@ -1,0 +1,63 @@
+namespace proptest
+
+@derive(Copy)
+pub struct Byte {}
+
+impl Source<u8> for Byte {
+    fn draw(_s: Byte, mut rng: std.rand.Rng) -> u8 { rng.below(256).to_u8() }
+
+    fn shrink(_s: Byte, x: u8, mut budget: Budget, visit: u8 -> bool) -> u8 {
+        let n = reduce_number(x.to_u64(), 0, mut budget) { value => visit(value.to_u8()) }
+        n.to_u8()
+    }
+}
+
+pub fn bytes(low: u64, high: u64) -> Strategy<Sequence<Byte>, Vec<u8>> fails { Error } {
+    strategy<Byte, u8>(Byte {}).sequence(low, high)?
+}
+
+priv struct Symbols {
+    priv alphabet: Vec<std.text.Char>
+}
+
+impl Source<std.text.Char> for Symbols {
+    fn draw(s: Symbols, mut rng: std.rand.Rng) -> std.text.Char {
+        s.alphabet[rng.below(s.alphabet.len())]
+    }
+
+    fn shrink(s: Symbols, x: std.text.Char, mut budget: Budget, visit: std.text.Char -> bool) -> std.text.Char {
+        let first = s.alphabet[0]
+        if first != x && budget.accepts(first, visit) { first } else { x }
+    }
+}
+
+pub struct Text {
+    priv chars: Sequence<Symbols>
+}
+
+priv fn as_string(xs: Vec<std.text.Char>) -> str {
+    let out = ""
+    for c in xs { out.push_char(c) }
+    move out
+}
+
+impl Source<str> for Text {
+    fn draw(s: Text, mut rng: std.rand.Rng) -> str {
+        as_string(s.chars.draw(mut rng))
+    }
+
+    fn shrink(s: Text, x: str, mut budget: Budget, visit: str -> bool) -> str {
+        let chars = [c for c in x.chars()]
+        let best = s.chars.shrink(chars, mut budget) { v => visit(as_string(v)) }
+        as_string(best)
+    }
+}
+
+/// Sample Unicode scalar values from the supplied alphabet. Repeated scalars
+/// carry additional weight. The first scalar is the shrink target.
+pub fn text(alphabet: str, low: u64, high: u64) -> Strategy<Text, str> fails { Error } {
+    if alphabet.is_empty() { fail .EmptyAlphabet }
+    let symbols = Symbols { alphabet: [c for c in alphabet.chars()] }
+    let chars = strategy<Symbols, std.text.Char>(move symbols).sequence(low, high)?
+    Strategy<Text, str> { cost: chars.cost, source: Text { chars: move chars.source } }
+}

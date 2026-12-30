@@ -1,0 +1,74 @@
+namespace proptest
+
+test "right axis moves first, with both endpoints included" {
+    let g = Product.new(7, 8, 5, 7)?
+    assert g.count() == 6
+    assert g.at(0)? == Pair { first: 7, second: 5 }
+    assert g.at(2)? == Pair { first: 7, second: 7 }
+    assert g.at(3)? == Pair { first: 8, second: 5 }
+    assert g.at(5)? == Pair { first: 8, second: 7 }
+    for i in 0..g.count() { assert g.index(g.at(i)?)? == i }
+    assert (try g.at(6)) is .Err(.OutOfBounds)
+    assert (try g.index(.{ first: 7, second: 8 })) is .Err(.OutOfBounds)
+    assert (try g.index(.{ first: 6, second: 7 })) is .Err(.OutOfBounds)
+    assert (try g.index(.{ first: 8, second: 0 })) is .Err(.OutOfBounds)
+    assert (try g.index(.{ first: 9, second: 5 })) is .Err(.OutOfBounds)
+}
+
+test "check cardinality without overflow or materializing any pairs" {
+    let max = 0xffffffffffffffffu64
+    assert (try Product.new(1, 0, 3, 3)) is .Err(.EmptyRange)
+    assert (try Product.new(0, 0, 4, 3)) is .Err(.EmptyRange)
+    assert (try Product.new(0, max, 1, 1)) is .Err(.TooManyPairs)
+    assert (try Product.new(0, 0, 0, max)) is .Err(.TooManyPairs)
+    assert (try Product.new(1, 4294967296, 1, 4294967296)) is .Err(.TooManyPairs)
+    let g = Product.new(max, max, 1, max)?
+    assert g.count() == max
+    let last = g.at(max - 1)?
+    assert last.first == max && last.second == max
+    assert g.index(last)? == max - 1
+    assert (try g.at(max)) is .Err(.OutOfBounds)
+}
+
+test "a prefix or a rejection never counts as exhaustive" {
+    let g = Product.new(0, 4, 1, 5)?
+    let partial = g.exhaustive(10) { _ => .Pass }?
+    assert partial.status == .Incomplete
+    assert partial.passed == 10
+    let filtered = g.exhaustive(25) { p =>
+        if p.first == 0 { .Reject } else { .Pass }
+    }?
+    assert filtered.status == .Incomplete
+    assert filtered.rejected == 5 && filtered.passed == 20
+    let all = g.exhaustive(100) { _ => .Pass }?
+    all.assert_passed()
+    assert all.passed == 25
+    assert (try g.exhaustive(0, { _ => .Pass })) is .Err(.ZeroCases)
+}
+
+test "row-major failure stops the exhaustive walk and replays directly" {
+    let g = Product.new(3, 7, 1, 2)?
+    let r = g.exhaustive(10) { p =>
+        if p.first == 5 { .Fail("fifth") } else { .Pass }
+    }?
+    assert r.mode == .Exhaustive
+    assert r.status == .Failed
+    assert r.passed == 4
+    assert r.attempts == 0
+    let assert .Some(f) = r.failure
+    assert f.index == 4
+    assert f.original == g.at(f.index)?
+    assert f.minimal == f.original
+}
+
+test "sampled pairs shrink toward both lower bounds and keep the failure label" {
+    let g = Product.new(7, 10000, 3, 10000)?
+    let r = g.check(seed: 77) { p =>
+        if p.first < 10 || p.second < 20 { .Fail("other") } else { .Fail("both") }
+    }?
+    let assert .Some(f) = r.failure
+    assert r.mode == .Sampled
+    assert f.reason == "both"
+    assert f.minimal == Pair { first: 10, second: 20 }
+    assert f.original == g.replay(r.seed, f.index)
+}

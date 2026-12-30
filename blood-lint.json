@@ -1,0 +1,7 @@
+{
+    "affine": [
+        "proptest.Strategy",
+        "proptest.Both",
+        "proptest.Sequence"
+    ]
+}

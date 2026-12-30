@@ -1,0 +1,86 @@
+namespace proptest
+
+test "defaults run exactly one hundred accepted cases" {
+    let values = integers(-100, 100)?
+    let r = values.check(.{}) { _ => .Pass }?
+    r.assert_passed()
+    assert r.mode == .Sampled
+    assert r.seed == 0 && r.passed == 100
+    assert r.failure is .None
+    assert r.attempts == 0 && r.shrinks == 0
+    assert !r.shrink_limit_hit
+}
+
+test "an impossible predicate stops after the first disallowed rejection" {
+    let values = integers(1, 1)?
+    let r = values.check(cases: 1, max_rejects: 2) { _ => .Reject }?
+    assert r.status == .TooManyRejects
+    assert r.passed == 0 && r.rejected == 3
+    assert r.failure is .None
+    let none = values.check(max_rejects: 0) { _ => .Reject }?
+    assert none.status == .TooManyRejects
+    assert none.rejected == 1
+}
+
+test "rejections spend an index and do not count as successful cases" {
+    let source = integers(0, 1000)?
+    let r = source.check(seed: 42, cases: 1, max_rejects: 1) { x =>
+        if x < 256 { .Reject } else { .Fail("overflow") }
+    }?
+    assert r.rejected == 1 && r.passed == 0
+    let assert .Some(f) = r.failure
+    assert f.index == 1 && f.minimal == 256
+    assert source.replay(r.seed, f.index) == 392
+}
+
+test "zero cases and too many combined cases are configuration errors" {
+    let source = integers(0, 1000)?
+    assert (try source.check(.{ cases: 0 }, { _ => .Pass })) is .Err(.ZeroCases)
+    let cfg = Config { cases: 1, max_rejects: 0xffffffffffffffff }
+    assert (try source.check(cfg, { _ => .Pass })) is .Err(.TooManyCases)
+}
+
+test "shrink budget counts all attempts and zero keeps the original" {
+    let source = integers(0, 1000)?
+    for limit in 0..5 {
+        let r = source.check(seed: 42, max_shrinks: limit) { x =>
+            if x >= 256 { .Fail("overflow") } else { .Pass }
+        }?
+        assert r.attempts == limit
+        assert r.shrink_limit_hit
+        let assert .Some(f) = r.failure
+        if limit == 0 { assert f.minimal == f.original }
+        assert f.minimal >= 256 && f.minimal <= f.original
+    }
+}
+
+test "a different failure does not replace the counterexample" {
+    let source = integers(0, 1000)?
+    let r = source.check(seed: 42) { x =>
+        if x >= 256 { .Fail("high") }
+        else if x == 0 { .Fail("low") }
+        else { .Pass }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.reason == "high"
+    assert f.minimal == 256
+}
+
+test "a custom source can use the shared budget and compose with other sources" {
+    let flags = strategy<Flags, bool>(Flags {})
+    let pairs = flags.pair(integers(0, 100)?)?
+    let r = pairs.check(seed: 99) { _ => .Fail("all") }?
+    let assert .Some(f) = r.failure
+    assert !f.minimal.0 && f.minimal.1 == 0
+}
+
+@derive(Copy)
+priv struct Flags {}
+
+impl Source<bool> for Flags {
+    fn draw(_s: Flags, mut rng: std.rand.Rng) -> bool { rng.below(2) == 1 }
+
+    fn shrink(_s: Flags, x: bool, mut budget: Budget, visit: bool -> bool) -> bool {
+        if x && budget.accepts(false, visit) { false } else { x }
+    }
+}

@@ -1,0 +1,103 @@
+namespace proptest
+
+test "vector shrinking deletes chunks and reduces elements" {
+    let list = integers(1, 100)?.sequence(2, 16)?
+    let r = list.check(seed: 5) { xs =>
+        if xs.len() >= 4 && xs[1] > 10 { .Fail("second") } else { .Pass }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.minimal == [1, 11, 1, 1]
+    assert f.original == list.replay(r.seed, f.index)
+}
+
+test "nested pairs can move either side and preserve the original" {
+    let numbers = integers(-40, 0)?
+    let words = text("ab", 0, 8)?
+    let both = numbers.pair(words)?
+    let r = both.check(seed: 7) { pair =>
+        if pair.0 < -5 && pair.1.contains("b") { .Fail("both") } else { .Pass }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.minimal.0 == -6
+    assert f.minimal.1 == "b"
+    assert f.original == both.replay(r.seed, f.index)
+}
+
+test "raw byte strings shrink to the shortest failing prefix" {
+    let packets = bytes(0, 64)?
+    let r = packets.check(seed: 3) { xs =>
+        if xs.len() >= 2 && xs[0] > 127 { .Fail("top bit") } else { .Pass }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.minimal == [128, 0]
+}
+
+test "a sequence of owned text values shares one shrink budget" {
+    let rows = text("abc", 1, 6)?.sequence(1, 4)?
+    let r = rows.check(seed: 0, max_shrinks: 3) { _ => .Fail("all") }?
+    let assert .Some(f) = r.failure
+    assert f.original == rows.replay(0, 0)
+    assert r.attempts <= 3
+    assert r.shrinks == r.attempts
+    let full = rows.check(seed: 0) { _ => .Fail("all") }?
+    let assert .Some(done) = full.failure
+    assert done.minimal == ["a"]
+}
+
+test "a product of owned choices and text shrinks in declaration order" {
+    let modes = choices(["small", "medium", "large", "large"])?
+    let suffix = text("★b", 1, 7)?
+    let both = modes.pair(suffix)?
+    let r = both.check(seed: 19) { x =>
+        if x.0 == "small" { .Pass } else { .Fail("size") }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.minimal.0 == "medium"
+    assert f.minimal.1 == "★"
+    assert f.original == both.replay(19, f.index)
+}
+
+test "nonempty text stays in its alphabet and counts Unicode scalars" {
+    let words = text("🌊é中", 2, 4)?
+    let r = words.check(seed: 77, cases: 64) { word =>
+        if word.char_count() < 2 || word.char_count() > 4 { .Fail("length") }
+        else if word.len() < 4 || word.len() > 16 { .Fail("bytes") }
+        else { .Pass }
+    }?
+    r.assert_passed()
+    let bad = words.check(seed: 42) { _ => .Fail("all") }?
+    let assert .Some(f) = bad.failure
+    assert f.minimal == "🌊🌊"
+}
+
+test "empty collections, empty domains and impractical sizes are distinct" {
+    assert bytes(0, 0)?.replay(0, 1).len() == 0
+    assert text("a", 0, 0)?.replay(0, 1) == ""
+    assert (try bytes(1, 0)) is .Err(.EmptyRange)
+    assert (try text("", 0, 0)) is .Err(.EmptyAlphabet)
+    let empty: Vec<str> = []
+    assert (try choices(empty)) is .Err(.EmptyChoices)
+    assert (try bytes(0, 65536)) is .Err(.TooLong)
+    let big = bytes(0, 65535)?
+    assert (try big.sequence(1, 1)) is .Err(.TooLong)
+    assert (try big.pair(big)) is .Err(.TooLong)
+    assert (try integers(0, 1)?.sequence(1, 0xffffffffffffffff)) is .Err(.TooLong)
+}
+
+test "nested reductions preserve heap-backed strings and long reasons" {
+    let headers = choices(["short", "a really long string too long to fit inline"])?
+    let labels = text("äü", 34, 40)?
+    let requests = headers.pair(labels)?.sequence(2, 3)?
+    let r = requests.check(seed: 18) { x =>
+        if x[0].0 == "short" { .Pass }
+        else { .Fail("a very long error message that must be allocated on the heap") }
+    }?
+    let assert .Some(f) = r.failure
+    assert f.reason == "a very long error message that must be allocated on the heap"
+    assert f.original == requests.replay(18, f.index)
+    assert f.minimal.len() == 2
+    assert f.minimal[0].0 == "a really long string too long to fit inline"
+    assert f.minimal[1].0 == "short"
+    assert f.minimal[0].1.char_count() == 34
+    assert f.minimal[1].1.char_count() == 34
+}

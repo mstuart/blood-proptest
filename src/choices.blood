@@ -1,0 +1,32 @@
+namespace proptest
+
+pub struct Choices<T: std.Storable> {
+    priv values: Vec<T>
+}
+
+/// Sample an entry, including duplicates, and shrink toward earlier entries.
+pub fn choices<T: std.Clone + std.Eq + std.Storable>(values: [T]) -> Strategy<Choices<T>, T> fails { Error } {
+    if values.len() == 0 { fail .EmptyChoices }
+    strategy<Choices<T>, T>(Choices<T> { values: values.to_vec() })
+}
+
+priv fn choice_at<T: std.Clone + std.Storable>(xs: Vec<T>, i: u64) -> T from {} {
+    let assert .Some(value) = move xs.get_cloned(i)
+    move value
+}
+
+impl<T: std.Clone + std.Eq + std.Storable> Source<T> for Choices<T> {
+    fn draw(s: Choices<T>, mut rng: std.rand.Rng) -> T {
+        choice_at(s.values, rng.below(s.values.len()))
+    }
+
+    fn shrink(s: Choices<T>, x: T, mut budget: Budget, visit: T -> bool) -> T {
+        for i in 0..s.values.len() {
+            let candidate = s.values[i]
+            if candidate == x || !budget.available() { break }
+            if budget.accepts(candidate, visit) { return choice_at(s.values, i) }
+        }
+        let original = x.clone()
+        move original
+    }
+}

@@ -1,0 +1,102 @@
+namespace proptest
+
+@derive(Copy, Eq, Show)
+pub struct Pair {
+    pub first: u64
+    pub second: u64
+}
+
+/// Inclusive ranges with row-major indexing. Storage is constant in count().
+@derive(Copy, Eq, Show)
+pub struct Product {
+    priv low: Pair
+    priv width: u64
+    priv size: u64
+}
+
+pub fn Product.new(
+    first_min: u64,
+    first_max: u64,
+    second_min: u64,
+    second_max: u64
+) -> Product fails { Error } {
+    if first_min > first_max || second_min > second_max { fail .EmptyRange }
+    let max = 0xffffffffffffffffu64
+    let rows = first_max - first_min
+    let cols = second_max - second_min
+    if rows == max || cols == max { fail .TooManyPairs }
+    let width = cols + 1
+    if rows + 1 > max / width { fail .TooManyPairs }
+    let low = Pair { first: first_min, second: second_min }
+    Product { low, width, size: (rows + 1) * width }
+}
+
+pub fn Product.count(g: Product) -> u64 { g.size }
+
+priv fn Product.pair_at(g: Product, index: u64) -> Pair {
+    Pair { first: g.low.first + index / g.width, second: g.low.second + index % g.width }
+}
+
+/// Direct access to a pair by its zero-based exhaustive index.
+pub fn Product.at(g: Product, index: u64) -> Pair fails { Error } {
+    if index >= g.size { fail .OutOfBounds }
+    g.pair_at(index)
+}
+
+/// Inverse of at. Both coordinates must belong to this grid.
+pub fn Product.index(g: Product, pair: Pair) -> u64 fails { Error } {
+    if pair.first < g.low.first || pair.second < g.low.second { fail .OutOfBounds }
+    let row = pair.first - g.low.first
+    let col = pair.second - g.low.second
+    if row >= g.size / g.width || col >= g.width { fail .OutOfBounds }
+    row * g.width + col
+}
+
+/// Evaluate at most limit pairs in order. A failure is already the first
+/// failing index. An omitted or rejected pair prevents an exhaustive pass.
+pub fn Product.exhaustive(g: Product, limit: u64, property: Pair -> Verdict) -> Report<Pair> fails { Error } {
+    if limit == 0 { fail .ZeroCases }
+    let report = Report<Pair> { mode: .Exhaustive, status: .Incomplete, seed: 0 }
+    let end = if limit < g.size { limit } else { g.size }
+    for index in 0..end {
+        let pair = g.pair_at(index)
+        match property(pair) {
+            .Pass => { report.passed += 1 }
+            .Reject => { report.rejected += 1 }
+            .Fail(reason) => {
+                report.failure = .Some(Failure<Pair> {
+                    index, reason: reason.clone(), original: pair, minimal: pair
+                })
+                report.status = .Failed
+                return move report
+            }
+        }
+    }
+    if report.passed == g.size { report.status = .Passed }
+    move report
+}
+
+impl Source<Pair> for Product {
+    fn draw(g: Product, mut rng: std.rand.Rng) -> Pair {
+        g.pair_at(rng.below(g.size))
+    }
+
+    fn shrink(g: Product, p: Pair, mut budget: Budget, visit: Pair -> bool) -> Pair {
+        let first = reduce_number(p.first, g.low.first, mut budget) { n =>
+            visit(Pair { first: n, second: p.second })
+        }
+        let second = reduce_number(p.second, g.low.second, mut budget) { n =>
+            visit(Pair { first, second: n })
+        }
+        Pair { first, second }
+    }
+}
+
+/// Sample with replacement. Use replay for the returned failure index.
+pub fn Product.check(g: Product, config: Config, property: Pair -> Verdict) -> Report<Pair> fails { Error } {
+    strategy<Product, Pair>(g).check(config, property)?
+}
+
+pub fn Product.replay(g: Product, seed: u64, index: u64) -> Pair {
+    strategy<Product, Pair>(g).replay(seed, index)
+}
