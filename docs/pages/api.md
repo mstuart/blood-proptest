@@ -12,7 +12,7 @@ All lower and upper bounds are inclusive. A strategy produces one value of the t
 | `unsigned(low: u64, high: u64)?`            | `u64`     | Any unsigned integer in range. Shrinks toward `low`.                                                 |
 | `choices(values: [T])?`                     | `T`       | Selects an entry by index. Tries earlier entries first when shrinking. Duplicate entries add weight. |
 | `bytes(low: u64, high: u64)?`               | `Vec<u8>` | Selects a length in bytes. Elements span 0 through 255 and shrink toward zero.                       |
-| `text(alphabet: str, low: u64, high: u64)?` | `str`     | Selects a length in Unicode scalars. Repeated scalars add weight. Tries earlier scalars in order.   |
+| `text(alphabet: str, low: u64, high: u64)?` | `str`     | Selects a length in Unicode scalars. Repeated scalars add weight. Tries earlier scalars in order.    |
 
 Repeated entries still affect sampling. For choices and text, each run of adjacent duplicates gets one shrink trial per pass.
 
@@ -96,7 +96,7 @@ Use `report.summary()` for logs that should omit the failure label and both inpu
 | `.TooManyPairs`  | The grid's cardinality exceeds the largest `u64`.              |
 | `.OutOfBounds`   | An index or coordinate falls outside the grid.                 |
 | `.ZeroCases`     | `cases` or the exhaustive limit is zero.                       |
-| `.TooManyCases`  | The count or last possible sample index would overflow a `u64`.                  |
+| `.TooManyCases`  | The count or last sample index would overflow `u64`.           |
 
 ## Custom sources
 
