@@ -72,3 +72,18 @@ test "sampled pairs shrink toward both lower bounds and keep the failure label" 
     assert f.minimal == Pair { first: 10, second: 20 }
     assert f.original == g.replay(r.seed, f.index)
 }
+
+test "grid windows preserve global indices without passing partial coverage" {
+    let g = Product.new(1, 3, 1, 2)?
+    let tail = g.exhaustive_from(4, std.u64.MAX) { _ => .Pass }?
+    assert tail.status == .Incomplete && tail.passed == 2
+    assert g.replay_failure(tail)?.is_none()
+    assert (try g.exhaustive_from(6, 1, { _ => .Pass })) is .Err(.OutOfBounds)
+    let r = g.exhaustive_from(2, 4) { p => if p.first == 3 { .Fail("end") } else { .Reject } }?
+    let assert .Some(f) = r.failure
+    assert r.rejected == 2 && f.index == 4
+    assert g.replay_failure(r)? == .Some(f.original)
+    let sampled = g.check(seed: 17) { _ => .Fail("sample") }?
+    let assert .Some(other) = sampled.failure
+    assert g.replay_failure(sampled)? == .Some(other.original)
+}

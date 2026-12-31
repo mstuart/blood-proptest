@@ -12,18 +12,20 @@ All lower and upper bounds are inclusive. A strategy produces one value of the t
 | `unsigned(low: u64, high: u64)?`            | `u64`     | Any unsigned integer in range. Shrinks toward `low`.                                                 |
 | `choices(values: [T])?`                     | `T`       | Selects an entry by index. Tries earlier entries first when shrinking. Duplicate entries add weight. |
 | `bytes(low: u64, high: u64)?`               | `Vec<u8>` | Selects a length in bytes. Elements span 0 through 255 and shrink toward zero.                       |
-| `text(alphabet: str, low: u64, high: u64)?` | `str`     | Selects a length in Unicode scalars. Repeated scalars add weight. Shrinks toward the first scalar.   |
+| `text(alphabet: str, low: u64, high: u64)?` | `str`     | Selects a length in Unicode scalars. Repeated scalars add weight. Tries earlier scalars in order.    |
+
+Repeated entries still affect sampling. For choices and text, each run of adjacent duplicates gets one shrink trial per pass.
 
 Signed and unsigned strategies support their full respective integer ranges. `choices` copies the supplied entries. The element type must implement `std.Clone`, `std.Eq`, and `std.Storable`. For example, `proptest.choices(["GET", "PUT", "DELETE"])?` tries `"GET"` first when reducing a failure.
 
 ## Composition and sizes
 
-- `s.sequence(low: u64, high: u64)?` generates a `Vec<T>`. It tries removing chunks while respecting `low`, then shrinks the remaining elements.
+- `s.sequence(low: u64, high: u64)?` generates a `Vec<T>`. It tries removing chunks, including an unaligned final chunk, while respecting `low`, then shrinks the remaining elements.
 - `s.pair(other)?` generates a tuple `(T, U)`. It draws the left value first and shrinks it before the right value.
 
 Both methods leave their inputs reusable. The sources must implement `std.Clone`. Their output values must implement `std.Clone` and `std.Storable`.
 
-The built-in constructors limit each generated structure to 65,536 nodes. A scalar, a choice, or a custom source counts as one. A pair adds one to the sum of its children's counts. A sequence adds one to its maximum length times the element count. Bytes and text each count as one plus the maximum length.
+`s.max_size()` returns the node count charged to this strategy. The built-in constructors limit each generated structure to 65,536 nodes. A scalar, a choice, or a custom source counts as one. A pair adds one to the sum of its children's counts. A sequence adds one to its maximum length times the element count. Bytes and text each count as one plus the maximum length.
 
 A byte vector can therefore hold up to 65,535 bytes. Nested sequences share the same limit. This bound counts the shape of the generated input. It doesn't bound the size of an individual choice, the alphabet, custom source allocations, or the work done by your property.
 
@@ -40,6 +42,8 @@ A byte vector can therefore hold up to 65,535 bytes. Nested sequences share the 
 
 `s.replay(seed: u64, index: u64)` returns a value directly. Each sample uses its own generator seeded from `std.rand.splitmix_word(seed, index)`. Earlier draws, rejections, and shrink attempts need no replay. Indexes start at zero. Use the same strategy, library revision, and toolchain to reproduce a case.
 
+Use `s.check_from(start, config, property)?` to begin at a specific sample index. The pass and rejection counts start at zero for this run, while a failure retains the absolute replay index. The entire possible sample window must fit in the index space.
+
 ## Finite products
 
 `Product.new(first_min, first_max, second_min, second_max)?` accepts four inclusive `u64` bounds and creates a lazy rectangular grid. A `Pair` has `first: u64` and `second: u64`. The second coordinate changes fastest.
@@ -53,7 +57,11 @@ A byte vector can therefore hold up to 65,535 bytes. Nested sequences share the 
 | `grid.check(config, property)?`     | Samples pairs with replacement and shrinks each coordinate toward its lower bound.                           |
 | `grid.replay(seed, index)`          | Original sampled pair for a seed and sample index.                                                           |
 
-The grid supports constant-time indexing and uses constant storage. An exhaustive run makes at most `min(limit, grid.count())` property calls. Its first failure already has the lowest failing index, so `minimal` equals `original`. The [grid example](guide.md#check-every-pair) shows how to distinguish the two indexing modes.
+Use `grid.exhaustive_from(start, limit, property)?` to inspect a contiguous window. The starting index must belong to the grid. The window stops at the last pair even for a very large limit. A nonzero start always leaves coverage incomplete unless a failure stops the run. Failure indices refer to the whole grid. The first failure in a window may have earlier failures outside it.
+
+`grid.replay_failure(report)?` returns the original failing pair from the same grid using the report’s indexing mode, or `.None` when no failure was recorded.
+
+The grid supports constant-time indexing and uses constant storage. An exhaustive run makes at most `min(limit, grid.count())` property calls. For a walk from zero, its first failure already has the lowest failing index, so `minimal` equals `original`. The [grid example](guide.md#check-every-pair) shows how to distinguish the two indexing modes.
 
 ## Verdicts and reports
 
@@ -75,6 +83,8 @@ A property receives a borrowed value and returns a `Verdict`. Use `.Pass` for a 
 
 `Failure<T>` stores `index: u64`, `reason: str`, `original: T`, and `minimal: T`. The index includes rejected draws. Shrinking preserves the reason and can stop at a local minimum. It doesn't guarantee the globally smallest input.
 
+Use `report.summary()` for logs that should omit the failure label and both input values. It includes the seed, mode, counts and any failing index, so someone with the same strategy can reproduce the input.
+
 ## Errors
 
 | Error            | Cause                                                          |
@@ -86,14 +96,14 @@ A property receives a borrowed value and returns a `Verdict`. Use `.Pass` for a 
 | `.TooManyPairs`  | The grid's cardinality exceeds the largest `u64`.              |
 | `.OutOfBounds`   | An index or coordinate falls outside the grid.                 |
 | `.ZeroCases`     | `cases` or the exhaustive limit is zero.                       |
-| `.TooManyCases`  | `cases + max_rejects` would overflow a `u64`.                  |
+| `.TooManyCases`  | The count or last sample index would overflow `u64`.           |
 
 ## Custom sources
 
 Implement `proptest.Source<T>` and pass an owned source to `proptest.strategy<S, T>`. The runner clones the first failure, so `T` must implement `std.Clone` for `check`. A custom source controls its own allocations and termination.
 
 - `draw` receives the seeded `std.rand.Rng`. Use only that generator for reproducible draws.
-- `shrink` receives the current failing value, a mutable `Budget`, and a visitor. Check `budget.available()` before expensive work. Use `budget.accepts(candidate, visit)` for each trial. It counts one attempt and returns true only when the candidate reproduces the label.
+- `shrink` receives the current failing value, a mutable `Budget`, and a visitor. Check `budget.available()` before expensive work. Use `budget.remaining()` to size a batch of candidates. Use `budget.accepts(candidate, visit)` for each trial. It counts one attempt and returns true only when the candidate reproduces the label.
 - Return the last accepted value or an unchanged copy. The runner may call `shrink` again after an accepted change. Use strictly smaller candidates to make progress.
 
 See the [boolean source and composition test](../../src/runner_tests.blood) for the method signatures and a working implementation.

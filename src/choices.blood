@@ -24,6 +24,7 @@ impl<T: std.Clone + std.Eq + std.Storable> Source<T> for Choices<T> {
         for i in 0..s.values.len() {
             let candidate = s.values[i]
             if candidate == x || !budget.available() { break }
+            if i > 0 && candidate == s.values[i - 1] { continue }
             if budget.accepts(candidate, visit) { return choice_at(s.values, i) }
         }
         let original = x.clone()

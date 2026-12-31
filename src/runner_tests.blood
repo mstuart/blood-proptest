@@ -84,3 +84,32 @@ impl Source<bool> for Flags {
         if x && budget.accepts(false, visit) { false } else { x }
     }
 }
+
+test "sample windows keep absolute indices and redact labels and inputs" {
+    let s = choices(["private-input"])?
+    let report = s.check_from(11, Config { seed: 42 }) { _ => .Fail("private-reason") }?
+    let assert .Some(f) = report.failure
+    assert f.index == 11 && f.original == s.replay(42, 11)
+    assert report.summary().contains("index=11")
+    assert !report.summary().contains("private")
+    assert !s.check(.{}) { _ => .Pass }?.summary().contains("index=")
+}
+
+test "sample windows allow the last index and reject wrap before drawing" {
+    let source = integers(-5, 5)?
+    let cfg = Config { cases: 1, max_rejects: 0 }
+    let r = source.check_from(std.u64.MAX, cfg) { _ => .Fail("end") }?
+    let assert .Some(f) = r.failure
+    assert f.index == std.u64.MAX && f.original == source.replay(0, f.index)
+    cfg.max_rejects = 1
+    assert (try source.check_from(std.u64.MAX, cfg, { _ => .Pass })) is .Err(.TooManyCases)
+}
+
+test "remaining budget counts rejected candidates too" {
+    let budget = Budget { limit: 2 }
+    assert budget.remaining() == 2
+    assert !budget.accepts(1u64, { _ => false })
+    assert budget.remaining() == 1
+    assert budget.accepts(2u64, { _ => true })
+    assert budget.remaining() == 0 && !budget.available()
+}

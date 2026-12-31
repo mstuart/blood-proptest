@@ -118,11 +118,20 @@ pub fn Strategy.check<S: Source<T>, T: std.Clone>(
     config: Config,
     property: T -> Verdict
 ) -> Report<T> fails { Error } {
+    s.check_from(0, config, property)?
+}
+
+/// Start at an absolute replay index, preserving original indices on failure.
+pub fn Strategy.check_from<S: Source<T>, T: std.Clone>(
+    s: Strategy<S, T>, start: u64, config: Config, property: T -> Verdict
+) -> Report<T> fails { Error } {
     if config.cases == 0 { fail .ZeroCases }
     if config.max_rejects > 0xffffffffffffffffu64 - config.cases { fail .TooManyCases }
+    let last_offset = config.cases - 1 + config.max_rejects
+    if start > std.u64.MAX - last_offset { fail .TooManyCases }
     let report = Report<T> { mode: .Sampled, seed: config.seed, status: .Passed }
     while report.passed < config.cases {
-        let index = report.passed + report.rejected
+        let index = start + report.passed + report.rejected
         let original = s.replay(config.seed, index)
         match property(original) {
             .Pass => { report.passed += 1 }
@@ -158,4 +167,16 @@ pub fn Strategy.check<S: Source<T>, T: std.Clone>(
         }
     }
     move report
+}
+
+/// Number of property calls still available for shrinking.
+pub fn Budget.remaining(b: Budget) -> u64 { b.limit - b.attempts }
+
+/// Diagnostics without the original value, minimized value or failure reason.
+pub fn Report.summary<T>(r: Report<T>) -> str {
+    let out = "mode=${r.mode} status=${r.status} seed=${r.seed}"
+    out.push(" passed=${r.passed} rejected=${r.rejected}")
+    if r.failure is .Some(f) { out.push(" index=${f.index}") }
+    out.push(" attempts=${r.attempts} shrinks=${r.shrinks} limit_hit=${r.shrink_limit_hit}")
+    out
 }
