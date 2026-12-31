@@ -46,16 +46,24 @@ pub struct Sequence<S> {
     priv high: u64
 }
 
+/// Worst-case node count charged when composing this strategy.
+pub fn Strategy.max_size<S, T>(s: Strategy<S, T>) -> u64 { s.cost }
+
+priv fn sequence_size(low: u64, high: u64, cost: u64) -> u64 fails { Error } {
+    if low > high { fail .EmptyRange }
+    if high > (max_nodes - 1) / cost { fail .TooLong }
+    1 + high * cost
+}
+
 /// The bounds count elements and include both endpoints.
 pub fn Strategy.sequence<S: Source<T> + std.Clone, T: std.Clone + std.Storable>(
     s: Strategy<S, T>,
     low: u64,
     high: u64
 ) -> Strategy<Sequence<S>, Vec<T>> fails { Error } {
-    if low > high { fail .EmptyRange }
-    if high > (max_nodes - 1) / s.cost { fail .TooLong }
+    let cost = sequence_size(low, high, s.cost)?
     let source = Sequence<S> { element: s.source.clone(), low, high }
-    Strategy<Sequence<S>, Vec<T>> { source: move source, cost: 1 + high * s.cost }
+    Strategy<Sequence<S>, Vec<T>> { source: move source, cost }
 }
 
 priv fn delete_chunks<T: std.Clone + std.Storable>(
@@ -74,7 +82,10 @@ priv fn delete_chunks<T: std.Clone + std.Storable>(
             if budget.accepts(candidate, visit) {
                 best = move candidate
             } else {
-                start += chunk
+                // Also try the final whole chunk when the stride misses it.
+                let last = best.len() - chunk
+                if start == last { break }
+                start = if chunk < last - start { start + chunk } else { last }
             }
         }
         chunk /= 2

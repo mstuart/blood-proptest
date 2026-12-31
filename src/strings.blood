@@ -26,8 +26,13 @@ impl Source<std.text.Char> for Symbols {
     }
 
     fn shrink(s: Symbols, x: std.text.Char, mut budget: Budget, visit: std.text.Char -> bool) -> std.text.Char {
-        let first = s.alphabet[0]
-        if first != x && budget.accepts(first, visit) { first } else { x }
+        for i in 0..s.alphabet.len() {
+            let candidate = s.alphabet[i]
+            if candidate == x || !budget.available() { break }
+            if i > 0 && candidate == s.alphabet[i - 1] { continue }
+            if budget.accepts(candidate, visit) { return candidate }
+        }
+        x
     }
 }
 
@@ -54,9 +59,11 @@ impl Source<str> for Text {
 }
 
 /// Sample Unicode scalar values from the supplied alphabet. Repeated scalars
-/// carry additional weight. The first scalar is the shrink target.
+/// carry additional weight. Try earlier scalars in alphabet order.
 pub fn text(alphabet: str, low: u64, high: u64) -> Strategy<Text, str> fails { Error } {
     if alphabet.is_empty() { fail .EmptyAlphabet }
+    // Reject impossible lengths before copying the alphabet.
+    let _ = sequence_size(low, high, 1)?
     let symbols = Symbols { alphabet: [c for c in alphabet.chars()] }
     let chars = strategy<Symbols, std.text.Char>(move symbols).sequence(low, high)?
     Strategy<Text, str> { cost: chars.cost, source: Text { chars: move chars.source } }

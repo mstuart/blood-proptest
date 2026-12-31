@@ -101,3 +101,35 @@ test "nested reductions preserve heap-backed strings and long reasons" {
     assert f.minimal[0].1.char_count() == 34
     assert f.minimal[1].1.char_count() == 34
 }
+
+test "chunk deletion reaches an unaligned suffix when singleton deletions cannot fail" {
+    let xs: Vec<u64> = [1, 2, 3, 4, 5]
+    let budget = Budget { limit: 10 }
+    let best = delete_chunks(xs, 0, mut budget) { candidate =>
+        candidate.len() == 3 && candidate[2] == 3
+    }
+    assert best == [1, 2, 3]
+}
+
+test "adjacent weighted choices do not consume the budget on identical candidates" {
+    let s = choices(["a", "a", "b", "c"])?
+    let budget = Budget { limit: 2 }
+    let best = s.source.shrink("c", mut budget) { value => value == "b" }
+    assert best == "b"
+    assert budget.attempts == 2
+}
+
+test "text can shrink to an intermediate Unicode symbol when the first passes" {
+    let s = text("a雪🌊", 1, 1)?
+    let budget = Budget { limit: 2 }
+    let best = s.source.shrink("🌊", mut budget) { value => value != "a" }
+    assert best == "雪"
+}
+
+test "size preflight counts container nodes and checks text bounds" {
+    let s = text("a", 0, 7)?
+    assert s.max_size() == 8
+    assert s.sequence(0, 4)?.max_size() == 33
+    assert (try text("a", 1, 0)) is .Err(.EmptyRange)
+    assert (try text("a", 0, std.u64.MAX)) is .Err(.TooLong)
+}

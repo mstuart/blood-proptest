@@ -55,10 +55,16 @@ pub fn Product.index(g: Product, pair: Pair) -> u64 fails { Error } {
 /// Evaluate at most limit pairs in order. A failure is already the first
 /// failing index. An omitted or rejected pair prevents an exhaustive pass.
 pub fn Product.exhaustive(g: Product, limit: u64, property: Pair -> Verdict) -> Report<Pair> fails { Error } {
+    g.exhaustive_from(0, limit, property)?
+}
+
+/// Inspect a contiguous window. Only a full grid pass can return Passed.
+pub fn Product.exhaustive_from(g: Product, start: u64, limit: u64, property: Pair -> Verdict) -> Report<Pair> fails { Error } {
+    if start >= g.size { fail .OutOfBounds }
     if limit == 0 { fail .ZeroCases }
     let report = Report<Pair> { mode: .Exhaustive, status: .Incomplete, seed: 0 }
-    let end = if limit < g.size { limit } else { g.size }
-    for index in 0..end {
+    let end = if limit < g.size - start { start + limit } else { g.size }
+    for index in start..end {
         let pair = g.pair_at(index)
         match property(pair) {
             .Pass => { report.passed += 1 }
@@ -99,4 +105,13 @@ pub fn Product.check(g: Product, config: Config, property: Pair -> Verdict) -> R
 
 pub fn Product.replay(g: Product, seed: u64, index: u64) -> Pair {
     strategy<Product, Pair>(g).replay(seed, index)
+}
+
+/// Resolve a report's original failing pair using the correct indexing mode.
+pub fn Product.replay_failure(g: Product, report: Report<Pair>) -> Option<Pair> fails { Error } {
+    let .Some(f) = report.failure else { return .None }
+    match report.mode {
+        .Sampled => .Some(g.replay(report.seed, f.index)),
+        .Exhaustive => .Some(g.at(f.index)?),
+    }
 }
